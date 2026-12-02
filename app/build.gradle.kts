@@ -17,6 +17,9 @@ data class LibrashaderAbiTarget(
     val clangPrefix: String,
 )
 
+// Opt-in for the fork's device-targeted experiment; normal upstream variants are unchanged.
+val honeymelonExperimental = providers.gradleProperty("honeymelonExperimental").orNull == "true"
+
 android {
     testBuildType = "release"
 
@@ -53,10 +56,10 @@ android {
         targetSdk = AppConfig.targetSdkVersion
         versionCode = AppConfig.versionCode
         versionName = AppConfig.versionName
-        manifestPlaceholders["appName"] = "@string/app_name"
+        manifestPlaceholders["appName"] = if (honeymelonExperimental) "Honeymelon" else "@string/app_name"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86_64"))
+            abiFilters.addAll(if (honeymelonExperimental) listOf("arm64-v8a") else listOf("armeabi-v7a", "arm64-v8a", "x86_64"))
         }
         externalNativeBuild {
             cmake {
@@ -72,6 +75,9 @@ android {
     }
     buildTypes {
         getByName("release") {
+            if (honeymelonExperimental) {
+                applicationIdSuffix = ".honeymelon"
+            }
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             externalNativeBuild {
@@ -264,7 +270,7 @@ val librashaderAbiTargets = listOf(
         ndkLibTriple = "x86_64-linux-android",
         clangPrefix = "x86_64-linux-android",
     ),
-)
+).filter { !honeymelonExperimental || it.abi == "arm64-v8a" }
 
 fun librashaderToolSearchDirs(): List<File> {
     val pathDirs = System.getenv("PATH")

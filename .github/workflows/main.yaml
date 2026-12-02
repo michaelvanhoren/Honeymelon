@@ -41,14 +41,45 @@ jobs:
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --version
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "ndk;28.0.13004108" "cmake;3.22.1"
           test -d "$SDK_ROOT/ndk/28.0.13004108"
-      - name: Build experimental debug APK
+      - name: Configure experimental signing
+        env:
+          HONEYMELON_KEYSTORE_B64: ${{ secrets.HONEYMELON_KEYSTORE_B64 }}
+          HONEYMELON_KEYSTORE_PASSWORD: ${{ secrets.HONEYMELON_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE="$RUNNER_TEMP/honeymelon.p12"
+          umask 077
+          if [[ -n "$HONEYMELON_KEYSTORE_B64" && -n "$HONEYMELON_KEYSTORE_PASSWORD" ]]; then
+            printf '%s' "$HONEYMELON_KEYSTORE_B64" | base64 --decode > "$KEYSTORE"
+            PASSWORD="$HONEYMELON_KEYSTORE_PASSWORD"
+          elif [[ -z "$HONEYMELON_KEYSTORE_B64" && -z "$HONEYMELON_KEYSTORE_PASSWORD" ]]; then
+            echo "::warning::Using an ephemeral signing key; this APK cannot update an independently signed experimental release."
+            PASSWORD="$(openssl rand -hex 24)"
+            echo "::add-mask::$PASSWORD"
+            keytool -genkeypair -storetype PKCS12 -keystore "$KEYSTORE" -storepass "$PASSWORD" -keypass "$PASSWORD" -alias honeymelon -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Honeymelon Experimental"
+          else
+            echo "::error::Configure both signing secrets or neither."
+            exit 1
+          fi
+          printf '\nMELONDS_KEYSTORE=%s\nMELONDS_KEYSTORE_PASSWORD=%s\nMELONDS_KEY_ALIAS=honeymelon\nMELONDS_KEY_PASSWORD=%s\n' "$KEYSTORE" "$PASSWORD" "$PASSWORD" >> local.properties
+      - name: Build ARM64 experimental release APK
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.0.13004108"
           chmod +x ./gradlew
-          ./gradlew :app:regenerateVulkanSpirv :app:assembleGitHubNightlyDebug --stacktrace
+          ./gradlew -PhoneymelonExperimental=true :app:regenerateVulkanSpirv :app:assembleGitHubNightlyRelease --stacktrace
+      - name: Verify APK signature and ABI
+        run: |
+          set -euo pipefail
+          APK="$(find app/build/outputs/apk/gitHubNightly/release -name '*.apk' -print -quit)"
+          test -n "$APK"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --verbose "$APK"
+          unzip -Z1 "$APK" | awk -F/ '$1 == "lib" { print $2 }' | sort -u > "$RUNNER_TEMP/apk-abis"
+          cat "$RUNNER_TEMP/apk-abis"
+          test "$(cat "$RUNNER_TEMP/apk-abis")" = arm64-v8a
       - uses: actions/upload-artifact@v4
         with:
-          name: honeymelon-experimental-apk
-          path: app/build/outputs/apk/gitHubNightly/debug/*.apk
+          name: honeymelon-arm64-release-apk
+          path: app/build/outputs/apk/gitHubNightly/release/*.apk
           if-no-files-found: error
           retention-days: 7
