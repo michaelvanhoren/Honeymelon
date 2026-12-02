@@ -29,8 +29,18 @@ jobs:
           cache: gradle
       - name: Install Android toolchain
         run: |
-          sdkmanager --version
-          sdkmanager "platforms;android-36" "ndk;28.0.13004108" "cmake;3.22.1"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          fi
+          test -x "$SDKMANAGER"
+          echo "Using $SDKMANAGER"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --version
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "ndk;28.0.13004108" "cmake;3.22.1"
+          test -d "$SDK_ROOT/ndk/28.0.13004108"
       - name: Build experimental debug APK
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.0.13004108"
