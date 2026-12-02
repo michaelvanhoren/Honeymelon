@@ -219,7 +219,7 @@ jmethodID getOrInitFrameRenderMethodId(JNIEnv* env, jobject callbackObject)
     if (frameRenderCallbackClass == nullptr)
         return nullptr;
 
-    frameRenderMethodId = env->GetMethodID(frameRenderCallbackClass, "renderFrame", "(ZI)V");
+    frameRenderMethodId = env->GetMethodID(frameRenderCallbackClass, "renderFrame", "(ZIII)V");
     return frameRenderMethodId;
 }
 
@@ -1643,15 +1643,19 @@ Java_me_magnum_melonds_MelonEmulator_configureOpenGlRetroArchFilter(
         jstring parameterOverrides,
         jboolean clearHistory,
         jstring sourceResolution,
-        jint maxLayoutWidth,
-        jint maxLayoutHeight,
+        jint topLayoutWidth,
+        jint topLayoutHeight,
+        jint bottomLayoutWidth,
+        jint bottomLayoutHeight,
         jint passCount)
 {
     MelonDSAndroid::OpenGlRetroArchFilter::Config config;
     config.enabled = enabled == JNI_TRUE;
     config.clearHistory = clearHistory == JNI_TRUE;
-    config.maxLayoutWidth = maxLayoutWidth > 0 ? static_cast<melonDS::u32>(maxLayoutWidth) : 0u;
-    config.maxLayoutHeight = maxLayoutHeight > 0 ? static_cast<melonDS::u32>(maxLayoutHeight) : 0u;
+    config.topLayoutWidth = static_cast<melonDS::u32>(std::max(0, static_cast<int>(topLayoutWidth)));
+    config.topLayoutHeight = static_cast<melonDS::u32>(std::max(0, static_cast<int>(topLayoutHeight)));
+    config.bottomLayoutWidth = static_cast<melonDS::u32>(std::max(0, static_cast<int>(bottomLayoutWidth)));
+    config.bottomLayoutHeight = static_cast<melonDS::u32>(std::max(0, static_cast<int>(bottomLayoutHeight)));
     config.passCount = passCount > 0 ? static_cast<melonDS::u32>(passCount) : 0u;
 
     if (sourceResolution != nullptr)
@@ -1807,34 +1811,33 @@ Java_me_magnum_melonds_MelonEmulator_presentFrame(JNIEnv* env, jobject thiz, jlo
                 static_cast<unsigned>(presentationFrame->backend),
                 static_cast<unsigned>(MelonDSAndroid::getCurrentRenderer())
             );
-            env->CallVoidMethod(renderFrameCallback, renderMethod, false, 0);
+            env->CallVoidMethod(renderFrameCallback, renderMethod, false, 0, 0, 0);
             return;
         }
 
         if (presentationFrame->renderFence)
             eglWaitSyncKHR(currentDisplay, presentationFrame->renderFence, 0);
 
-        GLuint textureToPresent = presentationFrame->frameTexture;
-        const GLuint filteredTexture = MelonDSAndroid::OpenGlRetroArchFilter::get().runFilter(
+        const auto filteredTextures = MelonDSAndroid::OpenGlRetroArchFilter::get().runFilter(
             presentationFrame->frameTexture,
             presentationFrame->width,
             presentationFrame->height
         );
-        if (filteredTexture != 0)
-            textureToPresent = filteredTexture;
 
         env->CallVoidMethod(
             renderFrameCallback,
             renderMethod,
             true,
-            static_cast<jint>(textureToPresent)
+            static_cast<jint>(presentationFrame->frameTexture),
+            static_cast<jint>(filteredTextures.top),
+            static_cast<jint>(filteredTextures.bottom)
         );
         EGLSyncKHR presentFence = eglCreateSyncKHR(currentDisplay, EGL_SYNC_FENCE_KHR, nullptr);
         presentationFrame->presentFence = presentFence;
     }
     else
     {
-        env->CallVoidMethod(renderFrameCallback, renderMethod, false, 0);
+        env->CallVoidMethod(renderFrameCallback, renderMethod, false, 0, 0, 0);
     }
 }
 

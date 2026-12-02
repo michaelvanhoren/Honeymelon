@@ -47,8 +47,10 @@ void OpenGlRetroArchFilter::setConfig(const Config& newConfig)
     if (sameChain
         && config.enabled == newConfig.enabled
         && config.nativeSourceResolution == newConfig.nativeSourceResolution
-        && config.maxLayoutWidth == newConfig.maxLayoutWidth
-        && config.maxLayoutHeight == newConfig.maxLayoutHeight
+        && config.topLayoutWidth == newConfig.topLayoutWidth
+        && config.topLayoutHeight == newConfig.topLayoutHeight
+        && config.bottomLayoutWidth == newConfig.bottomLayoutWidth
+        && config.bottomLayoutHeight == newConfig.bottomLayoutHeight
         && config.passCount == newConfig.passCount)
     {
         config.clearHistory = newConfig.clearHistory;
@@ -76,23 +78,26 @@ OpenGlRetroArchFilter::Sizing OpenGlRetroArchFilter::calculateSizing(melonDS::u3
         ? atlasHeight - sizing.inputScreenHeight
         : 0u;
 
-    const RetroArchOutputSize output = computeRetroArchOutputSize(
-        config.maxLayoutWidth,
-        config.maxLayoutHeight,
-        sizing.inputScreenWidth,
-        sizing.inputScreenHeight,
-        config.passCount);
+    // Each logical screen can appear on one or more physical displays.
+    // A hidden screen falls back to the other screen's layout size.
+    const bool haveTop = config.topLayoutWidth > 0 && config.topLayoutHeight > 0;
+    const bool haveBottom = config.bottomLayoutWidth > 0 && config.bottomLayoutHeight > 0;
+    const RetroArchOutputSize top = computeRetroArchOutputSize(
+        haveTop ? config.topLayoutWidth : config.bottomLayoutWidth,
+        haveTop ? config.topLayoutHeight : config.bottomLayoutHeight,
+        sizing.inputScreenWidth, sizing.inputScreenHeight, config.passCount);
+    const RetroArchOutputSize bottom = computeRetroArchOutputSize(
+        haveBottom ? config.bottomLayoutWidth : config.topLayoutWidth,
+        haveBottom ? config.bottomLayoutHeight : config.topLayoutHeight,
+        sizing.inputScreenWidth, sizing.inputScreenHeight, config.passCount);
 
     sizing.sourceScreenWidth = sizing.nativeDisplayMode ? kNativeScreenWidth : sizing.inputScreenWidth;
     sizing.sourceScreenHeight = sizing.nativeDisplayMode ? kNativeScreenHeight : sizing.inputScreenHeight;
-    sizing.outputScreenWidth = output.screenWidth;
-    sizing.outputScreenHeight = output.screenHeight;
-    sizing.outputAtlasWidth = output.atlasWidth;
-    sizing.outputAtlasHeight = output.atlasHeight;
-    sizing.outputBottomOffsetY = output.bottomOffsetY;
-    sizing.requestedOutputWidth = output.requestedWidth;
-    sizing.requestedOutputHeight = output.requestedHeight;
-    sizing.clamped = output.clamped;
+    sizing.topOutputWidth = top.screenWidth;
+    sizing.topOutputHeight = top.screenHeight;
+    sizing.bottomOutputWidth = bottom.screenWidth;
+    sizing.bottomOutputHeight = bottom.screenHeight;
+    sizing.clamped = top.clamped || bottom.clamped;
 
     return sizing;
 }
@@ -101,7 +106,8 @@ void OpenGlRetroArchFilter::logSizingIfNeeded(const Sizing& sizing, melonDS::u32
 {
     std::string key = std::to_string(atlasWidth) + "x" + std::to_string(atlasHeight)
         + "|" + std::to_string(sizing.sourceScreenWidth) + "x" + std::to_string(sizing.sourceScreenHeight)
-        + "|" + std::to_string(sizing.outputScreenWidth) + "x" + std::to_string(sizing.outputScreenHeight)
+        + "|top=" + std::to_string(sizing.topOutputWidth) + "x" + std::to_string(sizing.topOutputHeight)
+        + "|bottom=" + std::to_string(sizing.bottomOutputWidth) + "x" + std::to_string(sizing.bottomOutputHeight)
         + "|" + (sizing.nativeDisplayMode ? "native" : "ir");
     if (key == lastSizingLogKey)
         return;
@@ -109,22 +115,12 @@ void OpenGlRetroArchFilter::logSizingIfNeeded(const Sizing& sizing, melonDS::u32
 
     melonDS::Platform::Log(
         melonDS::Platform::LogLevel::Info,
-        "OpenGlPresenter[RetroArch]: sizing mode=%s atlas=%ux%u input=%ux%u source=%ux%u output=%ux%u outAtlas=%ux%u layout=%ux%u requested=%ux%u%s",
+        "OpenGlPresenter[RetroArch]: sizing mode=%s atlas=%ux%u source=%ux%u top=%ux%u bottom=%ux%u%s",
         sizing.nativeDisplayMode ? "native" : "internal",
-        atlasWidth,
-        atlasHeight,
-        sizing.inputScreenWidth,
-        sizing.inputScreenHeight,
-        sizing.sourceScreenWidth,
-        sizing.sourceScreenHeight,
-        sizing.outputScreenWidth,
-        sizing.outputScreenHeight,
-        sizing.outputAtlasWidth,
-        sizing.outputAtlasHeight,
-        config.maxLayoutWidth,
-        config.maxLayoutHeight,
-        sizing.requestedOutputWidth,
-        sizing.requestedOutputHeight,
+        atlasWidth, atlasHeight,
+        sizing.sourceScreenWidth, sizing.sourceScreenHeight,
+        sizing.topOutputWidth, sizing.topOutputHeight,
+        sizing.bottomOutputWidth, sizing.bottomOutputHeight,
         sizing.clamped ? " (clamped)" : "");
 }
 
@@ -137,9 +133,13 @@ std::string OpenGlRetroArchFilter::makeConfigKey(melonDS::u32 atlasWidth, melonD
     key += std::to_string(atlasHeight);
     key += config.nativeSourceResolution ? "|native" : "|ir";
     key += '|';
-    key += std::to_string(config.maxLayoutWidth);
+    key += std::to_string(config.topLayoutWidth);
     key += 'x';
-    key += std::to_string(config.maxLayoutHeight);
+    key += std::to_string(config.topLayoutHeight);
+    key += '|';
+    key += std::to_string(config.bottomLayoutWidth);
+    key += 'x';
+    key += std::to_string(config.bottomLayoutHeight);
     key += "|p";
     key += std::to_string(config.passCount);
     for (const auto& [name, value] : config.parameterOverrides)
@@ -152,28 +152,28 @@ std::string OpenGlRetroArchFilter::makeConfigKey(melonDS::u32 atlasWidth, melonD
     return key;
 }
 
-GLuint OpenGlRetroArchFilter::runFilter(GLuint sourceTexture, melonDS::u32 atlasWidth, melonDS::u32 atlasHeight)
+OpenGlRetroArchFilter::FilteredTextures OpenGlRetroArchFilter::runFilter(GLuint sourceTexture, melonDS::u32 atlasWidth, melonDS::u32 atlasHeight)
 {
     std::lock_guard<std::mutex> lock(mutex);
 
     if (!config.enabled || config.presetPath.empty() || sourceTexture == 0 || atlasWidth == 0 || atlasHeight == 0)
-        return 0;
+        return {};
 
     if (atlasWidth < kNativeScreenWidth || atlasHeight < kNativeScreenHeight)
-        return 0;
+        return {};
 
     const Sizing sizing = calculateSizing(atlasWidth, atlasHeight);
-    if (sizing.sourceScreenWidth == 0 || sizing.outputScreenWidth == 0)
-        return 0;
+    if (sizing.sourceScreenWidth == 0 || sizing.topOutputWidth == 0 || sizing.bottomOutputWidth == 0)
+        return {};
 
     const std::string configKey = makeConfigKey(atlasWidth, atlasHeight);
     if (!failedConfigKey.empty() && failedConfigKey == configKey)
-        return 0;
+        return {};
 
     GlStateGuard stateGuard;
 
     if (!ensureChains(sizing, configKey, atlasWidth, atlasHeight))
-        return 0;
+        return {};
 
     const bool downsampling = sizing.sourceScreenWidth < sizing.inputScreenWidth;
     if (!drawScreenInput(
@@ -184,7 +184,7 @@ GLuint OpenGlRetroArchFilter::runFilter(GLuint sourceTexture, melonDS::u32 atlas
             0, sizing.inputBottomOffsetY, sizing.inputScreenWidth, sizing.inputBottomOffsetY + sizing.inputScreenHeight,
             atlasWidth, atlasHeight, bottomInput, downsampling))
     {
-        return 0;
+        return {};
     }
 
     frameCount++;
@@ -199,20 +199,11 @@ GLuint OpenGlRetroArchFilter::runFilter(GLuint sourceTexture, melonDS::u32 atlas
             melonDS::Platform::LogLevel::Warn,
             "OpenGlPresenter[RetroArch]: frame failed for %s; presenting unfiltered",
             config.presetPath.c_str());
-        return 0;
+        return {};
     }
 
-    blitRegion(
-        topOutput.texture, 0, 0, sizing.outputScreenWidth, sizing.outputScreenHeight,
-        atlasOutput.texture, 0, 0, sizing.outputScreenWidth, sizing.outputScreenHeight,
-        false);
-    blitRegion(
-        bottomOutput.texture, 0, 0, sizing.outputScreenWidth, sizing.outputScreenHeight,
-        atlasOutput.texture,
-        0, sizing.outputBottomOffsetY, sizing.outputScreenWidth, sizing.outputBottomOffsetY + sizing.outputScreenHeight,
-        false);
-
-    return atlasOutput.texture;
+    // Present final-sized textures directly, without copying to a shared atlas.
+    return {topOutput.texture, bottomOutput.texture};
 }
 
 bool OpenGlRetroArchFilter::prewarm(melonDS::u32 atlasWidth, melonDS::u32 atlasHeight)
@@ -226,7 +217,7 @@ bool OpenGlRetroArchFilter::prewarm(melonDS::u32 atlasWidth, melonDS::u32 atlasH
         return true;
 
     const Sizing sizing = calculateSizing(atlasWidth, atlasHeight);
-    if (sizing.sourceScreenWidth == 0 || sizing.outputScreenWidth == 0)
+    if (sizing.sourceScreenWidth == 0 || sizing.topOutputWidth == 0 || sizing.bottomOutputWidth == 0)
         return true;
 
     const std::string configKey = makeConfigKey(atlasWidth, atlasHeight);
@@ -280,12 +271,12 @@ bool OpenGlRetroArchFilter::ensureChains(
     if (!topChain.configure(
             config.presetPath,
             sizing.sourceScreenWidth, sizing.sourceScreenHeight,
-            sizing.outputScreenWidth, sizing.outputScreenHeight,
+            sizing.topOutputWidth, sizing.topOutputHeight,
             config.parameterOverrides)
         || !bottomChain.configure(
             config.presetPath,
             sizing.sourceScreenWidth, sizing.sourceScreenHeight,
-            sizing.outputScreenWidth, sizing.outputScreenHeight,
+            sizing.bottomOutputWidth, sizing.bottomOutputHeight,
             config.parameterOverrides))
     {
         failedConfigKey = configKey;
@@ -301,18 +292,18 @@ bool OpenGlRetroArchFilter::ensureChains(
 
 bool OpenGlRetroArchFilter::ensureResources(const Sizing& sizing)
 {
-    if (readFbo == 0)
-        glGenFramebuffers(1, &readFbo);
     if (drawFbo == 0)
         glGenFramebuffers(1, &drawFbo);
-    if (readFbo == 0 || drawFbo == 0)
+    if (drawFbo == 0)
         return false;
 
     GLint maxTextureSize = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
     if (maxTextureSize > 0
-        && (static_cast<GLint>(sizing.outputAtlasWidth) > maxTextureSize
-            || static_cast<GLint>(sizing.outputAtlasHeight) > maxTextureSize))
+        && (static_cast<GLint>(sizing.topOutputWidth) > maxTextureSize
+            || static_cast<GLint>(sizing.topOutputHeight) > maxTextureSize
+            || static_cast<GLint>(sizing.bottomOutputWidth) > maxTextureSize
+            || static_cast<GLint>(sizing.bottomOutputHeight) > maxTextureSize))
     {
         return false;
     }
@@ -323,10 +314,9 @@ bool OpenGlRetroArchFilter::ensureResources(const Sizing& sizing)
     }
 
     return ensureImage(topInput, sizing.sourceScreenWidth, sizing.sourceScreenHeight, false)
-        && ensureImage(topOutput, sizing.outputScreenWidth, sizing.outputScreenHeight, false)
+        && ensureImage(topOutput, sizing.topOutputWidth, sizing.topOutputHeight, true)
         && ensureImage(bottomInput, sizing.sourceScreenWidth, sizing.sourceScreenHeight, false)
-        && ensureImage(bottomOutput, sizing.outputScreenWidth, sizing.outputScreenHeight, false)
-        && ensureImage(atlasOutput, sizing.outputAtlasWidth, sizing.outputAtlasHeight, true);
+        && ensureImage(bottomOutput, sizing.bottomOutputWidth, sizing.bottomOutputHeight, true);
 }
 
 bool OpenGlRetroArchFilter::ensureImage(ImageResource& image, melonDS::u32 width, melonDS::u32 height, bool swapRedAndBlue)
@@ -520,35 +510,6 @@ bool OpenGlRetroArchFilter::drawScreenInput(
     return true;
 }
 
-void OpenGlRetroArchFilter::blitRegion(
-    GLuint sourceTexture,
-    melonDS::u32 srcX0, melonDS::u32 srcY0, melonDS::u32 srcX1, melonDS::u32 srcY1,
-    GLuint destinationTexture,
-    melonDS::u32 dstX0, melonDS::u32 dstY0, melonDS::u32 dstX1, melonDS::u32 dstY1,
-    bool linear)
-{
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
-    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sourceTexture, 0);
-    glReadBuffer(GL_COLOR_ATTACHMENT0);
-
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFbo);
-    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, destinationTexture, 0);
-    const GLenum drawBuffers[] = { GL_COLOR_ATTACHMENT0 };
-    glDrawBuffers(1, drawBuffers);
-
-    glDisable(GL_SCISSOR_TEST);
-    glBlitFramebuffer(
-        static_cast<GLint>(srcX0), static_cast<GLint>(srcY0), static_cast<GLint>(srcX1), static_cast<GLint>(srcY1),
-        static_cast<GLint>(dstX0), static_cast<GLint>(dstY0), static_cast<GLint>(dstX1), static_cast<GLint>(dstY1),
-        GL_COLOR_BUFFER_BIT,
-        linear ? GL_LINEAR : GL_NEAREST);
-
-    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-}
-
 void OpenGlRetroArchFilter::release()
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -559,13 +520,6 @@ void OpenGlRetroArchFilter::release()
     destroyImage(topOutput);
     destroyImage(bottomInput);
     destroyImage(bottomOutput);
-    destroyImage(atlasOutput);
-
-    if (readFbo != 0)
-    {
-        glDeleteFramebuffers(1, &readFbo);
-        readFbo = 0;
-    }
     if (drawFbo != 0)
     {
         glDeleteFramebuffers(1, &drawFbo);

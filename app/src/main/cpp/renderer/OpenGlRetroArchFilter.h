@@ -24,8 +24,10 @@ public:
         std::vector<std::pair<std::string, float>> parameterOverrides;
         bool clearHistory = false;
         bool nativeSourceResolution = false;
-        melonDS::u32 maxLayoutWidth = 0;
-        melonDS::u32 maxLayoutHeight = 0;
+        melonDS::u32 topLayoutWidth = 0;
+        melonDS::u32 topLayoutHeight = 0;
+        melonDS::u32 bottomLayoutWidth = 0;
+        melonDS::u32 bottomLayoutHeight = 0;
         melonDS::u32 passCount = 0;
     };
 
@@ -37,13 +39,10 @@ public:
         melonDS::u32 inputBottomOffsetY = 0;
         melonDS::u32 sourceScreenWidth = 0;
         melonDS::u32 sourceScreenHeight = 0;
-        melonDS::u32 requestedOutputWidth = 0;
-        melonDS::u32 requestedOutputHeight = 0;
-        melonDS::u32 outputScreenWidth = 0;
-        melonDS::u32 outputScreenHeight = 0;
-        melonDS::u32 outputAtlasWidth = 0;
-        melonDS::u32 outputAtlasHeight = 0;
-        melonDS::u32 outputBottomOffsetY = 0;
+        melonDS::u32 topOutputWidth = 0;
+        melonDS::u32 topOutputHeight = 0;
+        melonDS::u32 bottomOutputWidth = 0;
+        melonDS::u32 bottomOutputHeight = 0;
         bool nativeDisplayMode = false;
         bool clamped = false;
     };
@@ -52,7 +51,13 @@ public:
 
     void setConfig(const Config& config);
 
-    GLuint runFilter(GLuint sourceTexture, melonDS::u32 atlasWidth, melonDS::u32 atlasHeight);
+    struct FilteredTextures
+    {
+        GLuint top = 0;
+        GLuint bottom = 0;
+    };
+
+    FilteredTextures runFilter(GLuint sourceTexture, melonDS::u32 atlasWidth, melonDS::u32 atlasHeight);
 
     bool prewarm(melonDS::u32 atlasWidth, melonDS::u32 atlasHeight);
 
@@ -81,12 +86,6 @@ private:
         bool linear);
     bool ensureChannelSwapProgram();
     void destroyImage(ImageResource& image);
-    void blitRegion(
-        GLuint sourceTexture,
-        melonDS::u32 srcX0, melonDS::u32 srcY0, melonDS::u32 srcX1, melonDS::u32 srcY1,
-        GLuint destinationTexture,
-        melonDS::u32 dstX0, melonDS::u32 dstY0, melonDS::u32 dstX1, melonDS::u32 dstY1,
-        bool linear);
     std::string makeConfigKey(melonDS::u32 atlasWidth, melonDS::u32 atlasHeight) const;
 
 private:
@@ -100,8 +99,6 @@ private:
     ImageResource topOutput;
     ImageResource bottomInput;
     ImageResource bottomOutput;
-    ImageResource atlasOutput;
-    GLuint readFbo = 0;
     GLuint drawFbo = 0;
     GLuint channelSwapProgram = 0;
     GLint channelSwapUvRect = -1;

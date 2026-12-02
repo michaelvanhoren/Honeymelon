@@ -140,6 +140,7 @@ import me.magnum.melonds.ui.emulator.model.PauseMenu
 import me.magnum.melonds.ui.emulator.model.RAEventUi
 import me.magnum.melonds.ui.emulator.model.RumbleEvent
 import me.magnum.melonds.ui.emulator.model.RuntimeInputLayoutConfiguration
+import me.magnum.melonds.ui.emulator.model.ShaderLayoutSizes
 import me.magnum.melonds.ui.emulator.model.RuntimeRendererConfiguration
 import me.magnum.melonds.ui.emulator.model.ToastEvent
 import me.magnum.melonds.ui.emulator.model.RetroAchievementsLoadStage
@@ -1675,6 +1676,9 @@ open class EmulatorActivity : AppCompatActivity() {
                 frameRenderCoordinator = frameRenderCoordinator,
                 usePanelActivity = usePanelActivity,
                 excludeTouchScreenFromSystemGestures = excludeTouchScreenFromSystemGestures,
+                onShaderLayoutChanged = {
+                    updateOpenGlRetroArchFilterConfiguration(currentRuntimeRendererConfiguration)
+                },
             ).apply {
                 layoutView.apply {
                     setLayoutComponentViewBuilderFactory(RuntimeLayoutComponentViewBuilderFactory())
@@ -1710,6 +1714,7 @@ open class EmulatorActivity : AppCompatActivity() {
             }
             scheduleStartupPresentationRefreshes()
         }
+        updateOpenGlRetroArchFilterConfiguration(currentRuntimeRendererConfiguration)
     }
 
     private fun showBootAnimationOnExternalDisplay() {
@@ -2106,10 +2111,10 @@ open class EmulatorActivity : AppCompatActivity() {
         }
         val clearHistory = enabled && configuration?.retroArchShader?.clearHistory == true
         val sourceResolution = configuration?.retroArchShader?.sourceResolution?.name?.lowercase() ?: "vulkan_ir"
-        val layoutSize = if (enabled) resolveMaxShaderLayoutSize() else 0 to 0
+        val layoutSize = if (enabled) resolveShaderLayoutSizes() else ShaderLayoutSizes()
         val passCount = if (enabled) configuration?.retroArchShader?.passCount ?: 0 else 0
 
-        val key = "$enabled|$presetPath|$parameterOverrides|$sourceResolution|${layoutSize.first}x${layoutSize.second}|$passCount"
+        val key = "$enabled|$presetPath|$parameterOverrides|$sourceResolution|${layoutSize.topWidth}x${layoutSize.topHeight}|${layoutSize.bottomWidth}x${layoutSize.bottomHeight}|$passCount"
         if (key == lastOpenGlRetroArchFilterKey && !clearHistory) {
             return
         }
@@ -2122,8 +2127,10 @@ open class EmulatorActivity : AppCompatActivity() {
                 parameterOverrides,
                 clearHistory,
                 sourceResolution,
-                layoutSize.first,
-                layoutSize.second,
+                layoutSize.topWidth,
+                layoutSize.topHeight,
+                layoutSize.bottomWidth,
+                layoutSize.bottomHeight,
                 passCount,
             )
         }
@@ -2164,7 +2171,7 @@ open class EmulatorActivity : AppCompatActivity() {
         }
         if (configuration.retroArchShader.sourceResolution == RetroArchShaderSourceResolution.NATIVE) {
             withTimeoutOrNull(SHADER_PREWARM_LAYOUT_TIMEOUT_MS) {
-                while (resolveMaxShaderLayoutSize().first == 0) {
+                while (resolveShaderLayoutSizes().maxWidth == 0) {
                     delay(SHADER_PREWARM_LAYOUT_POLL_MS)
                 }
             }
@@ -2231,24 +2238,17 @@ open class EmulatorActivity : AppCompatActivity() {
         ).show()
     }
 
-    private fun resolveMaxShaderLayoutSize(): Pair<Int, Int> {
-        var maxWidth = 0
-        var maxHeight = 0
-
-        fun include(rect: me.magnum.melonds.domain.model.Rect?, alpha: Float) {
-            if (rect == null || alpha <= 0f) return
-            maxWidth = maxOf(maxWidth, rect.width)
-            maxHeight = maxOf(maxHeight, rect.height)
-        }
-
-        runCatching {
+    private fun resolveShaderLayoutSizes(): ShaderLayoutSizes {
+        val main = runCatching {
             val areas = resolveMainScreenPresentationAreas()
-            include(areas.topScreenRect, areas.topAlpha)
-            include(areas.bottomScreenRect, areas.bottomAlpha)
-            include(areas.hybridTopScreenRect, areas.hybridAlpha)
-            include(areas.hybridBottomScreenRect, areas.hybridAlpha)
-        }
-        return maxWidth to maxHeight
+            ShaderLayoutSizes.fromRects(
+                areas.topScreenRect, areas.topAlpha,
+                areas.bottomScreenRect, areas.bottomAlpha,
+                areas.hybridTopScreenRect, areas.hybridBottomScreenRect, areas.hybridAlpha,
+            )
+        }.getOrDefault(ShaderLayoutSizes())
+        val external = presentation?.shaderLayoutSizes() ?: ShaderLayoutSizes()
+        return main.mergedWith(external)
     }
 
     private fun buildVulkanPresentationConfig(

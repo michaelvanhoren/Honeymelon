@@ -23,6 +23,7 @@ import me.magnum.melonds.ui.emulator.DSRenderer
 import me.magnum.melonds.ui.emulator.EmulatorSurfaceView
 import me.magnum.melonds.ui.emulator.RuntimeLayoutView
 import me.magnum.melonds.ui.emulator.model.RuntimeInputLayoutConfiguration
+import me.magnum.melonds.ui.emulator.model.ShaderLayoutSizes
 import me.magnum.melonds.ui.emulator.model.RuntimeRendererConfiguration
 import me.magnum.melonds.ui.emulator.model.VulkanPresentationConfig
 import me.magnum.melonds.ui.layouteditor.model.LayoutTarget
@@ -35,6 +36,7 @@ class ExternalPresentation(
     private val frameRenderCoordinator: FrameRenderCoordinator,
     private val usePanelActivity: Boolean,
     private var excludeTouchScreenFromSystemGestures: Boolean,
+    private val onShaderLayoutChanged: () -> Unit = {},
 ) : Presentation(context, display) {
     private val ownerContext = context
     private val hostContentInActivity = display.displayId == Display.DEFAULT_DISPLAY && display.flags and Display.FLAG_PRESENTATION == 0
@@ -160,6 +162,16 @@ class ExternalPresentation(
             } else null
             layoutView.systemGestureExclusionRects = touchScreenArea.orEmpty()
         }
+        onShaderLayoutChanged()
+    }
+
+    internal fun shaderLayoutSizes(): ShaderLayoutSizes {
+        val areas = resolveScreenPresentationAreas()
+        return ShaderLayoutSizes.fromRects(
+            areas.topScreenRect, areas.topAlpha,
+            areas.bottomScreenRect, areas.bottomAlpha,
+            areas.hybridTopScreenRect, areas.hybridBottomScreenRect, areas.hybridAlpha,
+        )
     }
 
     private fun resolveScreenPresentationAreas(): ScreenPresentationAreas {

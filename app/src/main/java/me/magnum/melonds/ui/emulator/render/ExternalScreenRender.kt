@@ -10,6 +10,7 @@ import me.magnum.melonds.domain.model.ScreenAlignment
 import me.magnum.melonds.domain.model.VideoFiltering
 import me.magnum.melonds.domain.model.consoleAspectRatio
 import me.magnum.melonds.domain.model.render.PresentFrameWrapper
+import me.magnum.melonds.domain.model.render.ScreenTextureCoordinates
 import me.magnum.melonds.ui.RdsRotation
 import me.magnum.melonds.ui.emulator.model.RuntimeRendererConfiguration
 import java.nio.ByteBuffer
@@ -35,6 +36,7 @@ class ExternalScreenRender(
     private var surfaceWidth = 0
     private var surfaceHeight = 0
     private var areVerticesDirty = false
+    private var separateScreenTextures = false
     private var areRenderSettingsDirty = false
     private var viewportLock = Any()
 
@@ -91,26 +93,7 @@ class ExternalScreenRender(
     }
 
     private fun uploadVertices(coords: FloatArray) {
-        val lineRelativeSize = 1f / (SCREEN_HEIGHT * 2 + 2).toFloat()
-        val uvs = if (true /*screen == DsExternalScreen.TOP*/) {
-            floatArrayOf(
-                0f, 0.5f - lineRelativeSize,
-                0f, 0f,
-                1f, 0f,
-                0f, 0.5f - lineRelativeSize,
-                1f, 0f,
-                1f, 0.5f - lineRelativeSize
-            )
-        } else {
-            floatArrayOf(
-                0f, 1f,
-                0f, 0.5f + lineRelativeSize,
-                1f, 0.5f + lineRelativeSize,
-                0f, 1f,
-                1f, 0.5f + lineRelativeSize,
-                1f, 1f
-            )
-        }
+        val uvs = ScreenTextureCoordinates.forScreen(top = true, separate = separateScreenTextures)
 
         val vertexData = floatArrayOf(
             coords[0], coords[1],   uvs[0], uvs[1], 1f,
@@ -235,6 +218,10 @@ class ExternalScreenRender(
 
     override fun drawFrame(presentFrameWrapper: PresentFrameWrapper) {
         synchronized(viewportLock) {
+            if (separateScreenTextures != presentFrameWrapper.hasFilteredTextures) {
+                separateScreenTextures = presentFrameWrapper.hasFilteredTextures
+                areVerticesDirty = true
+            }
             if (areVerticesDirty) {
                 updateScreenVertices()
                 areVerticesDirty = false
@@ -250,7 +237,7 @@ class ExternalScreenRender(
             return
         }
 
-        val textureId = presentFrameWrapper.textureId
+        val textureId = presentFrameWrapper.textureForScreen(top = true)
 
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         shader?.let { shader ->

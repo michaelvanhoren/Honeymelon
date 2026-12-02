@@ -193,8 +193,10 @@ object MelonEmulator {
         parameterOverrides: String?,
         clearHistory: Boolean,
         sourceResolution: String,
-        maxLayoutWidth: Int,
-        maxLayoutHeight: Int,
+        topLayoutWidth: Int,
+        topLayoutHeight: Int,
+        bottomLayoutWidth: Int,
+        bottomLayoutHeight: Int,
         passCount: Int,
     )
 

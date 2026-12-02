@@ -15,6 +15,7 @@ import me.magnum.melonds.domain.model.RuntimeBackground
 import me.magnum.melonds.domain.model.VideoFiltering
 import me.magnum.melonds.domain.model.layout.BackgroundMode
 import me.magnum.melonds.domain.model.render.PresentFrameWrapper
+import me.magnum.melonds.domain.model.render.ScreenTextureCoordinates
 import me.magnum.melonds.ui.RdsRotation
 import me.magnum.melonds.ui.emulator.model.RuntimeRendererConfiguration
 import me.magnum.melonds.utils.BitmapUtils
@@ -69,6 +70,7 @@ class ExternalLayoutRender(
 
     private lateinit var uvTop: FloatBuffer
     private lateinit var uvBottom: FloatBuffer
+    private var separateScreenTextures = false
 
     private var videoFiltering: VideoFiltering = VideoFiltering.NONE
 
@@ -226,31 +228,13 @@ class ExternalLayoutRender(
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
 
         backgroundShader = ShaderFactory.createShaderProgram(ShaderProgramSource.BackgroundShader)
-        val lineRelativeSize = 1f / (TOTAL_SCREEN_HEIGHT + 2).toFloat()
-        val topUvs = floatArrayOf(
-            0f, 0.5f - lineRelativeSize,
-            0f, 0f,
-            1f, 0f,
-            0f, 0.5f - lineRelativeSize,
-            1f, 0f,
-            1f, 0.5f - lineRelativeSize,
-        )
-        val bottomUvs = floatArrayOf(
-            0f, 1f,
-            0f, 0.5f + lineRelativeSize,
-            1f, 0.5f + lineRelativeSize,
-            0f, 1f,
-            1f, 0.5f + lineRelativeSize,
-            1f, 1f,
-        )
+        separateScreenTextures = false
+        val topUvs = ScreenTextureCoordinates.forScreen(top = true, separate = false)
+        val bottomUvs = ScreenTextureCoordinates.forScreen(top = false, separate = false)
         uvTop = ByteBuffer.allocateDirect(topUvs.size * 4)
-            .order(ByteOrder.nativeOrder())
-            .asFloatBuffer()
-            .put(topUvs)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer().put(topUvs)
         uvBottom = ByteBuffer.allocateDirect(bottomUvs.size * 4)
-            .order(ByteOrder.nativeOrder())
-            .asFloatBuffer()
-            .put(bottomUvs)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer().put(bottomUvs)
     }
 
     override fun onSurfaceChanged(width: Int, height: Int) {
@@ -267,7 +251,13 @@ class ExternalLayoutRender(
             return
         }
 
-        val textureId = presentFrameWrapper.textureId
+        if (separateScreenTextures != presentFrameWrapper.hasFilteredTextures) {
+            separateScreenTextures = presentFrameWrapper.hasFilteredTextures
+            uvTop.clear()
+            uvTop.put(ScreenTextureCoordinates.forScreen(top = true, separate = separateScreenTextures))
+            uvBottom.clear()
+            uvBottom.put(ScreenTextureCoordinates.forScreen(top = false, separate = separateScreenTextures))
+        }
 
         GLES30.glViewport(0, 0, viewWidth, viewHeight)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
@@ -282,6 +272,7 @@ class ExternalLayoutRender(
         }
 
         posTop?.let { buf ->
+            val textureId = presentFrameWrapper.textureForScreen(top = true)
             buf.position(0)
             uvTop.position(0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -308,6 +299,7 @@ class ExternalLayoutRender(
             GLES30.glDisable(GLES30.GL_BLEND)
         }
         posBottom?.let { buf ->
+            val textureId = presentFrameWrapper.textureForScreen(top = false)
             buf.position(0)
             uvBottom.position(0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)

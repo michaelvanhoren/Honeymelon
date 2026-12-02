@@ -14,6 +14,7 @@ import me.magnum.melonds.domain.model.SCREEN_HEIGHT
 import me.magnum.melonds.domain.model.VideoFiltering
 import me.magnum.melonds.domain.model.layout.BackgroundMode
 import me.magnum.melonds.domain.model.render.PresentFrameWrapper
+import me.magnum.melonds.domain.model.render.ScreenTextureCoordinates
 import me.magnum.melonds.ui.emulator.model.RuntimeRendererConfiguration
 import me.magnum.melonds.ui.emulator.render.EmulatorRenderer
 import me.magnum.melonds.utils.BitmapUtils
@@ -37,6 +38,8 @@ class DSRenderer(private val context: Context) : EmulatorRenderer {
     private var screensVbo = 0
     private var screensVao = 0
     private var screenIndices = 0
+    private var separateScreenTextures = false
+    private var drawTargetIsTop = emptyList<Boolean>()
 
     private var backgroundVbo = 0
     private var backgroundVao = 0
@@ -168,29 +171,12 @@ class DSRenderer(private val context: Context) : EmulatorRenderer {
         //   3                         5
         // Texture is vertically flipped
 
-        // The texture will have 2 empty lines between the screens. Take that into account when computing UVs
-        val lineRelativeSize = 1f / (SCREEN_HEIGHT * 2 + 2).toFloat()
-
-        val topUvs = floatArrayOf(
-            0f, 0.5f - lineRelativeSize,
-            0f, 0f,
-            1f, 0f,
-            0f, 0.5f - lineRelativeSize,
-            1f, 0f,
-            1f, 0.5f - lineRelativeSize,
-        )
-
-        val bottomUvs = floatArrayOf(
-            0f, 1f,
-            0f, 0.5f + lineRelativeSize,
-            1f, 0.5f + lineRelativeSize,
-            0f, 1f,
-            1f, 0.5f + lineRelativeSize,
-            1f, 1f,
-        )
+        val topUvs = ScreenTextureCoordinates.forScreen(top = true, separate = separateScreenTextures)
+        val bottomUvs = ScreenTextureCoordinates.forScreen(top = false, separate = separateScreenTextures)
 
         data class ScreenDrawTarget(
             val rect: Rect,
+            val isTop: Boolean,
             val uvs: FloatArray,
             val alpha: Float,
             val onTop: Boolean,
@@ -207,16 +193,18 @@ class DSRenderer(private val context: Context) : EmulatorRenderer {
         }
 
         if (bottomOnTop) {
-            topScreenRect?.let { addTarget(ScreenDrawTarget(it, topUvs, topAlpha, false)) }
-            bottomScreenRect?.let { addTarget(ScreenDrawTarget(it, bottomUvs, bottomAlpha, true)) }
+            topScreenRect?.let { addTarget(ScreenDrawTarget(it, true, topUvs, topAlpha, false)) }
+            bottomScreenRect?.let { addTarget(ScreenDrawTarget(it, false, bottomUvs, bottomAlpha, true)) }
         } else {
-            bottomScreenRect?.let { addTarget(ScreenDrawTarget(it, bottomUvs, bottomAlpha, false)) }
-            topScreenRect?.let { addTarget(ScreenDrawTarget(it, topUvs, topAlpha, true)) }
+            bottomScreenRect?.let { addTarget(ScreenDrawTarget(it, false, bottomUvs, bottomAlpha, false)) }
+            topScreenRect?.let { addTarget(ScreenDrawTarget(it, true, topUvs, topAlpha, true)) }
         }
-        hybridTopScreenRect?.let { addTarget(ScreenDrawTarget(it, topUvs, hybridAlpha, hybridOnTop)) }
-        hybridBottomScreenRect?.let { addTarget(ScreenDrawTarget(it, bottomUvs, hybridAlpha, hybridOnTop)) }
+        hybridTopScreenRect?.let { addTarget(ScreenDrawTarget(it, true, topUvs, hybridAlpha, hybridOnTop)) }
+        hybridBottomScreenRect?.let { addTarget(ScreenDrawTarget(it, false, bottomUvs, hybridAlpha, hybridOnTop)) }
 
-        val screenVertexData = (underTargets + overTargets).flatMap {
+        val drawTargets = underTargets + overTargets
+        drawTargetIsTop = drawTargets.map { it.isTop }
+        val screenVertexData = drawTargets.flatMap {
             buildScreenVertexData(it.rect, it.uvs, it.alpha).asIterable()
         }.toFloatArray()
         val vertexBufferSize = screenVertexData.size * Float.SIZE_BYTES
@@ -275,9 +263,13 @@ class DSRenderer(private val context: Context) : EmulatorRenderer {
 
     override fun drawFrame(presentFrameWrapper: PresentFrameWrapper) {
         synchronized(configurationLock) {
+            val textureLayoutChanged = separateScreenTextures != presentFrameWrapper.hasFilteredTextures
+            separateScreenTextures = presentFrameWrapper.hasFilteredTextures
             if (mustUpdateConfiguration) {
                 applyRendererConfiguration()
                 mustUpdateConfiguration = false
+            } else if (textureLayoutChanged) {
+                updateScreenCoordinates()
             }
         }
 
@@ -302,15 +294,26 @@ class DSRenderer(private val context: Context) : EmulatorRenderer {
             shader.use()
 
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, presentFrameWrapper.textureId)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, shader.textureFiltering)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, shader.textureFiltering)
+            fun bindScreenTexture(texture: Int) {
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, shader.textureFiltering)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, shader.textureFiltering)
+            }
 
             GLES30.glVertexAttribPointer(shader.attribPos, 2, GLES30.GL_FLOAT, false, 5 * Float.SIZE_BYTES, 0)
             GLES30.glVertexAttribPointer(shader.attribUv, 2, GLES30.GL_FLOAT, false, 5 * Float.SIZE_BYTES, 2 * Float.SIZE_BYTES)
             GLES30.glVertexAttribPointer(shader.attribAlpha, 1, GLES30.GL_FLOAT, false, 5 * Float.SIZE_BYTES, 4 * Float.SIZE_BYTES)
             GLES30.glUniform1i(shader.uniformTex, 0)
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, screenIndices)
+            if (separateScreenTextures) {
+                // Keep the existing z-order and alpha blending, but bind each screen's own texture.
+                drawTargetIsTop.forEachIndexed { index, isTop ->
+                    bindScreenTexture(presentFrameWrapper.textureForScreen(isTop))
+                    GLES30.glDrawArrays(GLES30.GL_TRIANGLES, index * 6, 6)
+                }
+            } else {
+                bindScreenTexture(presentFrameWrapper.textureId)
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, screenIndices)
+            }
 
             GLES30.glBindVertexArray(0)
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
